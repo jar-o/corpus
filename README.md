@@ -60,7 +60,7 @@ See the [Federalist Papers Case Study](./tests/integration/federalist/README.md)
 |157,619 tokens | 52,302 tokens | 66.8%
 
 
-Tge [Atticus CUAD Case Study](./tests/integration/CUAD/README.md) *tl;dr*:
+The [Atticus CUAD Case Study](./tests/integration/CUAD/README.md) *tl;dr*:
 
 | compare | claude | claude+corpus | savings
 |---|---|---|---
