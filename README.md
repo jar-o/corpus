@@ -50,12 +50,25 @@ Everything runs locally:
 No generative model is used. After the one-time model download, nothing
 leaves the machine.
 
-Read the [Federalist Papers Case Study](./tests/integration/federalist/README.md) for more details. Here's the *tl;dr*:
+### Case studies
+
+See the [Federalist Papers Case Study](./tests/integration/federalist/README.md) for more details. Here's the *tl;dr*:
 
 | claude | claude+corpus | savings
 |--------|---------------|--------
 | $0.3089 | $0.1684 | 45.5%
 |157,619 tokens | 52,302 tokens | 66.8%
+
+
+Tge [Atticus CUAD Case Study](./tests/integration/CUAD/README.md) *tl;dr*:
+
+| compare | claude | claude+corpus | savings
+|---|---|---|---
+| Cost, as billed | $0.2424 | $0.1445 | 40.4%
+| Cost, cache-neutral | $0.2173 | $0.1562 | **28.1%**
+| Tokens | 128,885 | 53,077 | 58.8%
+| Turns | 9.0 | 3.3 | 63.0%
+| Time | 52.6 s | 33.3 s | 36.8%
 
 ## Install
 

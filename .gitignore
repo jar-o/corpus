@@ -6,3 +6,5 @@ __pycache__/
 .corpus-out/
 tests/integration/federalist/*.txt
 tests/integration/federalist/*.jsonl
+tests/integration/CUAD/*.jsonl
+tests/integration/CUAD/CUAD_v1*
