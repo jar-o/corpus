@@ -97,6 +97,7 @@ corpus --find "…" --max 3            # at most 3 top-ranked documents
 
 corpus ./documents --incremental     # same as the default build, stated explicitly
 corpus ./documents --force           # re-analyze every document
+corpus ./documents --threads 4       # analyze up to 4 documents at once (1-5, default 1)
 corpus ./documents --stats           # what is indexed
 corpus ./documents --clean           # delete .corpus-out/
 ```

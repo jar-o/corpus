@@ -48,8 +48,11 @@ def _normalize(m: np.ndarray) -> np.ndarray:
 
 
 class Embedder:
-    def __init__(self) -> None:
+    def __init__(self, threads: int | None = None) -> None:
+        """``threads`` caps ONNX Runtime's intra-op threads for this model;
+        None lets ONNX Runtime choose (all cores)."""
         self._model = None
+        self.threads = threads
 
     def _load(self):
         if self._model is None:
@@ -68,7 +71,7 @@ class Embedder:
             logging.getLogger("huggingface_hub").setLevel(logging.ERROR)
             from fastembed import TextEmbedding
 
-            self._model = TextEmbedding(MODEL, cache_dir=str(folder))
+            self._model = TextEmbedding(MODEL, cache_dir=str(folder), threads=self.threads)
         return self._model
 
     def passages(self, texts: list[str]) -> np.ndarray:

@@ -155,6 +155,38 @@ def test_force_is_deterministic(corpus_dir: Path):
     assert first == {f: (corpus_dir / OUT / f).read_text() for f in out_files(corpus_dir)}
 
 
+def test_threads_match_single_threaded_output(corpus_dir: Path, tmp_path: Path):
+    import shutil
+
+    other = tmp_path / "threaded" / corpus_dir.name  # same folder name: it's in CORPUS.md's title
+    shutil.copytree(corpus_dir, other)
+    (corpus_dir / "broken.pdf").write_bytes(b"%PDF-1.4 not really")
+    (other / "broken.pdf").write_bytes(b"%PDF-1.4 not really")
+
+    one = build(corpus_dir, threads=1)
+    many = build(other, threads=3)
+    assert many.added == one.added == sorted(SAMPLE_DOCS + ["broken.pdf"])
+    assert [p for p, _ in many.failed] == [p for p, _ in one.failed] == ["broken.pdf"]
+    assert out_files(other) == out_files(corpus_dir)
+    for f in out_files(corpus_dir):
+        assert (other / OUT / f).read_bytes() == (corpus_dir / OUT / f).read_bytes(), f
+    vec = lambda root: sorted((p.name, p.read_bytes()) for p in (root / OUT / ".cache" / "vectors").iterdir())
+    assert vec(other) == vec(corpus_dir)
+    assert build(other, threads=3).unchanged == one.added  # incremental still works
+
+
+def test_threads_out_of_range(corpus_dir: Path):
+    run = CliRunner().invoke
+    for bad in ("0", "6"):
+        r = run(app, [str(corpus_dir), "--threads", bad])
+        assert r.exit_code != 0 and not (corpus_dir / OUT).exists()
+    assert run(app, [str(corpus_dir), "--stats", "-j", "2"]).exit_code != 0
+    with pytest.raises(ValueError):
+        build(corpus_dir, threads=6)
+    r = run(app, [str(corpus_dir), "-q", "-j", "5"])
+    assert r.exit_code == 0 and "5 added" in r.output
+
+
 def test_cli(corpus_dir: Path):
     run = CliRunner().invoke
     r = run(app, [str(corpus_dir), "--stats"])

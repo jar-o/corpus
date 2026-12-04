@@ -3,6 +3,7 @@
     corpus ./documents                build, or incrementally update, .corpus-out/
     corpus ./documents --incremental  same as the default, stated explicitly
     corpus ./documents --force        re-analyze every document
+    corpus ./documents --threads 4    analyze 4 documents at once (1-5; default 1)
     corpus ./documents --stats        show what is indexed and the token savings
     corpus ./documents --clean        delete .corpus-out/
     corpus ./documents --claude-md    tell Claude Code (via CLAUDE.md) to use --find
@@ -24,7 +25,7 @@ from . import OUTPUT_DIRNAME, __version__
 from .find import EXCERPT_BUDGET, IndexMissing, find_root, format_result, search
 from .nlp import ModelUnavailable
 from .parsers import FORMATS
-from .pipeline import build, clean, output_dir, read_state
+from .pipeline import MAX_THREADS, build, clean, output_dir, read_state
 
 app = typer.Typer(add_completion=False, help="Turn a folder of documents into a compact Markdown map for LLMs.")
 
@@ -54,6 +55,9 @@ def run(
     clean_: bool = typer.Option(False, "--clean", help=f"Delete {OUTPUT_DIRNAME}/."),
     model: str = typer.Option("en_core_web_sm", "--model", help="spaCy model for NER and sentence parsing."),
     topics: int = typer.Option(0, "--topics", min=0, help="Number of topics (0 = automatic)."),
+    threads: int = typer.Option(1, "--threads", "-j", min=1, max=MAX_THREADS,
+                                help=f"Analyze up to this many documents at once while building "
+                                     f"{OUTPUT_DIRNAME}/ (1-{MAX_THREADS})."),
     quiet: bool = typer.Option(False, "--quiet", "-q", help="Only print the summary line."),
     version: Optional[bool] = typer.Option(None, "--version", callback=_version, is_eager=True,
                                            help="Show version and exit."),
@@ -62,6 +66,9 @@ def run(
                                     ("--clean", clean_), ("--find", find is not None), ("--claude-md", claude_md)) if on]
     if len(chosen) > 1:
         raise typer.BadParameter(f"choose one of: {', '.join(chosen)}")
+
+    if threads != 1 and (find is not None or stats or clean_ or claude_md):
+        raise typer.BadParameter("--threads only applies when building (corpus PATH, --incremental or --force)")
 
     if path is None:
         if find is None and not stats:
@@ -89,7 +96,7 @@ def run(
 
     log = (lambda m: None) if quiet else (lambda m: typer.echo(f"  {m}"))
     try:
-        r = build(path, model=model, num_topics=topics, force=force, log=log)
+        r = build(path, model=model, num_topics=topics, force=force, log=log, threads=threads)
     except ModelUnavailable as exc:
         typer.secho(str(exc), fg=typer.colors.RED, err=True)
         raise typer.Exit(2)

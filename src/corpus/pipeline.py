@@ -13,12 +13,14 @@ import io
 import json
 import os
 import shutil
+import threading
 import time
 import traceback
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 
 from . import NLP_VERSION, OUTPUT_DIRNAME, RENDER_VERSION, __version__
 import numpy as np
@@ -35,6 +37,7 @@ IGNORED_NAMES = {"claude.md", "claude.local.md", "agents.md"}
 
 STATE_VERSION = 1
 SAVE_EVERY_SECONDS = 10
+MAX_THREADS = 5
 
 Log = Callable[[str], None]
 
@@ -130,7 +133,11 @@ def _now() -> str:
 
 
 def build(root: Path, model: str = "en_core_web_sm", num_topics: int = 0, force: bool = False,
-          log: Log = lambda m: None) -> Report:
+          log: Log = lambda m: None, threads: int = 1) -> Report:
+    """``threads`` (1..MAX_THREADS) parallelizes per-document analysis only;
+    corpus-wide analysis and rendering always run on one thread."""
+    if not 1 <= threads <= MAX_THREADS:
+        raise ValueError(f"threads must be between 1 and {MAX_THREADS}, got {threads}")
     t0 = time.perf_counter()
     root = root.resolve()
     out = output_dir(root)
@@ -212,35 +219,25 @@ def build(root: Path, model: str = "en_core_web_sm", num_topics: int = 0, force:
         store.save_state(state)
 
     # -------------------------------------------------- per-document analysis
-    analyzer = Analyzer(model)
-    embedder = Embedder()
+    # Only this stage runs in parallel. Each worker thread gets its own spaCy
+    # pipeline and embedding model; only the main thread touches ``state``.
+    workers = Workers(model, min(threads, len(todo)) or 1)
     last_save = time.monotonic()
-    for rel, path, sha, st, kind in todo:
-        fmt = format_for(path)
-        entry = {"id": doc_id(rel), "format": fmt.name, "parser_version": fmt.version, "sha256": sha,
-                 "size": st.st_size, "mtime_ns": st.st_mtime_ns, "doc_fp": doc_fp, "indexed_at": _now()}
-        (report.added if kind == "added" else report.modified).append(rel)
-        try:
-            parsed = fmt.parse(path)
-            result = analyzer.analyze(parsed)
-            store.write_vec(entry["id"], embedder.passages(embedding_texts(parsed.analysis_text, result)))
-            if fmt.extracted:
-                atomic_write(store.text_path(rel), parsed.text)
-            store.write_doc(entry["id"], result)
-            entry["status"] = "ok"
-            log(f"{kind:<8} {rel}")
-        except ModelUnavailable:
-            raise
-        except Exception as exc:  # noqa: BLE001 - record, report, continue
-            entry.update(status="failed", error=f"{type(exc).__name__}: {exc}")
-            store.remove_doc(rel, entry)
-            log(f"failed   {rel}: {entry['error']}")
-            if os.environ.get("CORPUS_DEBUG"):
-                traceback.print_exc()
-        files_state[rel] = entry
-        if time.monotonic() - last_save > SAVE_EVERY_SECONDS:
-            store.save_state(state)
-            last_save = time.monotonic()
+    try:
+        for rel, kind, entry in workers.run(store, todo, doc_fp):
+            (report.added if kind == "added" else report.modified).append(rel)
+            if entry["status"] == "ok":
+                log(f"{kind:<8} {rel}")
+            else:
+                log(f"failed   {rel}: {entry['error']}")
+            files_state[rel] = entry
+            if time.monotonic() - last_save > SAVE_EVERY_SECONDS:
+                store.save_state(state)
+                last_save = time.monotonic()
+    finally:
+        store.save_state(state)  # keep finished documents if interrupted
+    report.added.sort()
+    report.modified.sort()
 
     report.failed = sorted((rel, e["error"]) for rel, e in files_state.items() if e["status"] != "ok")
 
@@ -280,6 +277,73 @@ def build(root: Path, model: str = "en_core_web_sm", num_topics: int = 0, force:
     store.save_state(state)
     report.seconds = time.perf_counter() - t0
     return report
+
+
+class Workers:
+    """Per-document analysis (parse -> spaCy -> embed -> write cache files),
+    on one thread or a pool of up to MAX_THREADS.
+
+    Threads pay off because the expensive parts release the GIL: ONNX
+    Runtime (embedding, most of the time) and much of spaCy. Each thread
+    keeps its own models, loaded one at a time. With several threads, the
+    cores are split between their ONNX Runtimes so they don't oversubscribe
+    the CPU; a single thread leaves ONNX Runtime its default.
+    """
+
+    def __init__(self, model: str, threads: int):
+        self.model = model
+        self.threads = threads
+        self.onnx_threads = None if threads == 1 else max(1, (os.cpu_count() or 1) // threads)
+        self._local = threading.local()
+        self._load_lock = threading.Lock()
+
+    def _models(self) -> tuple[Analyzer, Embedder]:
+        models = getattr(self._local, "models", None)
+        if models is None:
+            with self._load_lock:  # loading (and a first-time model download) isn't thread-safe
+                analyzer, embedder = Analyzer(self.model), Embedder(self.onnx_threads)
+                analyzer._load()
+                embedder._load()
+            models = self._local.models = (analyzer, embedder)
+        return models
+
+    def _one(self, store: Store, item: tuple, doc_fp: str) -> tuple[str, str, dict]:
+        rel, path, sha, st, kind = item
+        fmt = format_for(path)
+        entry = {"id": doc_id(rel), "format": fmt.name, "parser_version": fmt.version, "sha256": sha,
+                 "size": st.st_size, "mtime_ns": st.st_mtime_ns, "doc_fp": doc_fp, "indexed_at": _now()}
+        try:
+            analyzer, embedder = self._models()
+            parsed = fmt.parse(path)
+            result = analyzer.analyze(parsed)
+            store.write_vec(entry["id"], embedder.passages(embedding_texts(parsed.analysis_text, result)))
+            if fmt.extracted:
+                atomic_write(store.text_path(rel), parsed.text)
+            store.write_doc(entry["id"], result)
+            entry["status"] = "ok"
+        except ModelUnavailable:
+            raise
+        except Exception as exc:  # noqa: BLE001 - record, report, continue
+            entry.update(status="failed", error=f"{type(exc).__name__}: {exc}")
+            store.remove_doc(rel, entry)
+            if os.environ.get("CORPUS_DEBUG"):
+                traceback.print_exc()
+        return rel, kind, entry
+
+    def run(self, store: Store, todo: list[tuple], doc_fp: str) -> Iterator[tuple[str, str, dict]]:
+        """Yield ``(rel, kind, entry)`` per document, in completion order."""
+        if self.threads == 1:
+            for item in todo:
+                yield self._one(store, item, doc_fp)
+            return
+        with ThreadPoolExecutor(self.threads, thread_name_prefix="corpus") as pool:
+            futures = [pool.submit(self._one, store, item, doc_fp) for item in todo]
+            try:
+                for fut in as_completed(futures):
+                    yield fut.result()
+            finally:  # on error or Ctrl-C: drop queued documents, let running ones finish
+                for fut in futures:
+                    fut.cancel()
 
 
 def embedding_texts(analysis_text: str, result: dict) -> list[str]:

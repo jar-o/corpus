@@ -95,6 +95,13 @@ Runs over all documents together after each change:
     vectors, the line range of each passage, document vectors, and
     per-document lemma counts for keyword search.
   - All writes are atomic, so an interrupted build can resume.
+  - `--threads N` (1–5, default 1) analyzes up to N documents at once
+    (`Workers`). Only per-document work runs in parallel: parsing, spaCy,
+    embedding and writing that document's cache files. Each thread has its
+    own spaCy pipeline and embedder, and the CPU cores are split between
+    the threads' ONNX Runtimes. Only the main thread updates `state.json`.
+    Corpus-wide analysis, rendering and `--find` stay single-threaded. The
+    output is identical for any thread count.
 
 ## Find phase: `find.py`
 
